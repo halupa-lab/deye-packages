@@ -9,6 +9,7 @@ Home Assistant YAML packages around a Deye hybrid inverter (SUN-15K-SG05LP3-EU-S
 | File | What it does |
 |---|---|
 | `grid_notify.yaml` | Push to every phone when the grid goes off and when it comes back, with the time, outage duration and battery SOC |
+| `towel_warmers.yaml` | Turns the electric towel warmers off in a blackout (saves the home battery) and back on 3 min after the grid returns |
 
 ## Requirements
 
@@ -28,7 +29,7 @@ Home Assistant YAML packages around a Deye hybrid inverter (SUN-15K-SG05LP3-EU-S
 ```bash
 cd /config/packages
 git clone https://github.com/halupa-lab/deye-packages.git deye
-cd deye && git checkout v0.1.0
+cd deye && git checkout v0.2.0
 ```
 
 Then Settings → System → Check configuration, and restart Home Assistant (new `input_*` helpers need a restart).
@@ -60,6 +61,29 @@ Turn off `input_boolean.grid_notify_enabled` («Сповіщення про св
 - Delays measured: "lost" arrives about 1 min after the grid goes (~30 s until HA sees the change + 30 s debounce); "back" arrives about 2 min 15 s after the grid returns (the inverter waits its `Reconnection Time`, ~1.5 min, before closing the relay, + 30 s debounce).
 - The duration follows the inverter relay, so it is a bit longer than the real outage. This is deliberate.
 - If `sensor.deye_inverter_battery` is unavailable, the text shows «unavailable %».
+
+## towel_warmers.yaml
+
+- **Grid lost:** `binary_sensor.deye_inverter_grid` goes `on → off` and stays off for 30 s. The automation remembers which towel warmers are on in `input_text.towel_warmers_were_on` (adding to what is already there, in case the grid goes again before they were turned back on), turns all of them off and writes a logbook entry. 15 s later, if one is still on, a push to the owner's phone.
+- **Grid back:** the sensor goes `off → on` and stays on for 3 min (the car charge also starts when the grid returns). Only the remembered towel warmers are turned on, then the list is cleared. 15 s later, if one did not turn on, a push. After an HA restart it checks again: if the list is not empty and the grid has been on for 3 min, it turns them on.
+- The towel warmer list is in the automation `towel_warmers_grid_lost` (`variables: warmers`). The relays (SONOFF ZBMINIR2, ZHA) must have "Power-on behavior" set to Off, so they do not turn on by themselves when power comes back.
+
+### Entities it creates
+
+| Entity | Purpose |
+|---|---|
+| `input_boolean.towel_warmers_grid_enabled` | Main switch («Рушникосушки: вимикати без світла») |
+| `input_text.towel_warmers_were_on` | Towel warmers that were on when the grid went (comma-separated entity IDs) |
+| `automation.*` with ids `towel_warmers_grid_lost`, `towel_warmers_grid_back` | Off in a blackout, on after it |
+
+### Turning it off
+
+Turn off `input_boolean.towel_warmers_grid_enabled`. It is created **off**, so after the first install turn it on by hand. "Grid back" still runs while it is off, but only turns on what "grid lost" turned off.
+
+### Known limits
+
+- A towel warmer turned off by hand during the outage is still turned on after it, if it was on when the grid went.
+- If the relay is unreachable (Zigbee), the command fails; the push says which one.
 
 ## License
 
