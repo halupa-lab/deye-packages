@@ -1,0 +1,109 @@
+# Grid outage push notifications
+# Source: binary_sensor.deye_inverter_grid (ha-solarman)
+
+input_boolean:
+  grid_notify_enabled:
+    name: "Сповіщення про світло: увімкнено"
+    icon: mdi:transmission-tower
+  # Set ON when the "lost" push was sent; "restored" push fires only if this is ON
+  grid_outage_active:
+    name: "Світло: триває відключення"
+    icon: mdi:transmission-tower-off
+
+input_datetime:
+  grid_outage_start:
+    name: "Світло: початок відключення"
+    has_date: true
+    has_time: true
+
+script:
+  grid_push:
+    alias: "Світло: пуш на всі телефони"
+    description: "Send one push to every phone in the list"
+    mode: queued
+    fields:
+      title:
+        description: "Push title"
+      message:
+        description: "Push text"
+    sequence:
+      - repeat:
+          for_each:            # edit this list to add or remove phones
+            - notify.mobile_app_oleksiy_iphone
+            - notify.mobile_app_iphone_andriy
+            - notify.mobile_app_iphone_irinka
+            - notify.mobile_app_iphone_olenka
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true   # one phone failing must not block the others
+              data:
+                title: "{{ title }}"
+                message: "{{ message }}"
+                data:
+                  tag: grid_status      # new push replaces the old one
+                  push:
+                    interruption-level: time-sensitive  # shows through Focus modes
+
+automation:
+  - id: grid_notify_lost
+    alias: "Світло: зникло — пуш"
+    description: "Grid off for 30 s -> push with time and battery SOC"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.deye_inverter_grid
+        from: "on"          # ignores unavailable -> off
+        to: "off"
+        for: "00:00:30"     # debounce short blips
+    conditions:
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.grid_outage_start
+        data:
+          timestamp: "{{ as_timestamp(trigger.to_state.last_changed) }}"
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.grid_outage_active
+      - action: script.grid_push
+        data:
+          title: "⚡ Світло зникло"
+          message: >-
+            О {{ as_local(trigger.to_state.last_changed).strftime('%H:%M') }}.
+            Батарея: {{ states('sensor.deye_inverter_battery') }} %.
+
+  - id: grid_notify_restored
+    alias: "Світло: повернулося — пуш"
+    description: "Grid back on for 30 s -> push with outage duration"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.deye_inverter_grid
+        from: "off"
+        to: "on"
+        for: "00:00:30"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.grid_outage_active
+        state: "on"
+    actions:
+      - variables:
+          secs: >-
+            {{ (as_timestamp(trigger.to_state.last_changed)
+                - state_attr('input_datetime.grid_outage_start', 'timestamp')) | int(0) }}
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.grid_outage_active
+      - action: script.grid_push
+        data:
+          title: "💡 Світло повернулося"
+          message: >-
+            {% set h = secs // 3600 %}{% set m = (secs % 3600) // 60 %}
+            Не було {% if h > 0 %}{{ h }} год {% endif %}{{ m }} хв.
+            Батарея: {{ states('sensor.deye_inverter_battery') }} %.
