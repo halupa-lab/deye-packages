@@ -52,13 +52,18 @@ automation:
     triggers:
       - trigger: state
         entity_id: binary_sensor.deye_inverter_grid
-        from: "on"          # ignores unavailable -> off
+        # Also from unavailable/unknown: an outage can start while the logger is offline (02.12).
+        from: ["on", "unavailable", "unknown"]
         to: "off"
         for: "00:00:30"     # debounce short blips
     conditions:
       - condition: state
         entity_id: input_boolean.grid_notify_enabled
         state: "on"
+      # After a logger gap: no second push if the "lost" push for this outage was already sent.
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state.state == 'on' or is_state('input_boolean.grid_outage_active', 'off') }}
     actions:
       - action: input_datetime.set_datetime
         target:
@@ -72,7 +77,9 @@ automation:
         data:
           title: "⚡ Світло зникло"
           message: >-
-            О {{ as_local(trigger.to_state.last_changed).strftime('%H:%M') }}.
+            {% if trigger.from_state.state == 'on' %}О{% else %}Помічено о{% endif %}
+            {{ as_local(trigger.to_state.last_changed).strftime('%H:%M') }}{% if trigger.from_state.state != 'on' %}
+            (дані інвертора були недоступні з {{ as_local(trigger.from_state.last_changed).strftime('%H:%M') }}){% endif %}.
             Батарея: {{ states('sensor.deye_inverter_battery') }} %.
 
   - id: grid_notify_restored
@@ -82,7 +89,7 @@ automation:
     triggers:
       - trigger: state
         entity_id: binary_sensor.deye_inverter_grid
-        from: "off"
+        from: ["off", "unavailable", "unknown"]   # outage_active below keeps logger flaps silent
         to: "on"
         for: "00:00:30"
     conditions:

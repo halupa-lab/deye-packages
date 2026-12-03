@@ -9,8 +9,9 @@ input_boolean:
     icon: mdi:radiator-off
 
 input_text:
-  # Comma-separated entity IDs that were on when the grid went; turned on again when it is back.
-  # Survives an HA restart (no "initial").
+  # Since v0.3.0: "restore pending" marker. grid_lost writes the warmers it turned off, grid_back clears it.
+  # Only read after an HA restart (did an outage end while HA was down?). Survives a restart (no "initial").
+  # The name is from v0.2.0 (it used to hold only the warmers that were on); the id must not change.
   towel_warmers_were_on:
     name: "Рушникосушки: були увімкнені до відключення"
     max: 255
@@ -18,7 +19,7 @@ input_text:
 automation:
   - id: towel_warmers_grid_lost
     alias: "Рушникосушки: світло зникло — вимкнути"
-    description: "Grid off for 30 s -> remember which towel warmers are on, turn them off"
+    description: "Grid off for 30 s -> turn all towel warmers off"
     mode: single
     variables:
       warmers:  # edit this list to add or remove towel warmers
@@ -27,7 +28,9 @@ automation:
     triggers:
       - trigger: state
         entity_id: binary_sensor.deye_inverter_grid
-        from: "on"          # ignores unavailable -> off
+        # Also from unavailable/unknown: an outage can start while the logger is offline (02.12).
+        # Turning the warmers off is the safe direction, so a repeated run does no harm.
+        from: ["on", "unavailable", "unknown"]
         to: "off"
         for: "00:00:30"     # debounce short blips
     conditions:
@@ -35,17 +38,11 @@ automation:
         entity_id: input_boolean.towel_warmers_grid_enabled
         state: "on"
     actions:
-      - variables:
-          # Keep what is already remembered: the grid may go again before they were turned back on.
-          were_on: >-
-            {{ (states('input_text.towel_warmers_were_on').split(',')
-                + warmers | select('is_state', 'on') | list)
-               | select('match', '^switch[.]') | unique | list }}
       - action: input_text.set_value
         target:
           entity_id: input_text.towel_warmers_were_on
         data:
-          value: "{{ were_on | join(',') }}"
+          value: "{{ warmers | join(',') }}"
       - action: switch.turn_off
         continue_on_error: true   # an unreachable relay must not stop the rest
         target:
@@ -53,9 +50,7 @@ automation:
       - action: logbook.log
         data:
           name: "Рушникосушки"
-          message: >-
-            Світло зникло: вимкнено. Після світла увімкнути:
-            {{ were_on | join(', ') if were_on else 'нічого' }}.
+          message: "Світло зникло: вимкнено {{ warmers | join(', ') }}."
       - delay: "00:00:15"
       - variables:
           still_on: "{{ warmers | select('is_state', 'on') | list }}"
@@ -70,12 +65,16 @@ automation:
 
   - id: towel_warmers_grid_back
     alias: "Рушникосушки: світло повернулося — увімкнути"
-    description: "Grid back for 3 min -> turn on the towel warmers that were on before the outage"
+    description: "Grid back for 3 min -> turn on all towel warmers (winter: owner's decision 03.12)"
     mode: single
+    variables:
+      warmers:  # same list as in towel_warmers_grid_lost
+        - switch.towel_warmer_1st
+        - switch.towel_warmer_2nd
     triggers:
       - trigger: state
         entity_id: binary_sensor.deye_inverter_grid
-        from: "off"
+        from: ["off", "unavailable", "unknown"]   # the grid may come back while the logger is offline
         to: "on"
         for: "00:03:00"     # the car charge also starts when the grid is back
         id: grid_back
@@ -83,9 +82,16 @@ automation:
         event: start
         id: ha_start
     conditions:
-      # Runs even when the main switch is off: it only undoes what grid_lost did.
+      - condition: state
+        entity_id: input_boolean.towel_warmers_grid_enabled
+        state: "on"
+      # A real off -> on always turns them on. After a logger gap (unavailable -> on, every 10-40 min
+      # while the grid is there) or an HA restart only if grid_lost really turned them off and they were
+      # not turned on again yet, so a warmer the owner turned off is not turned on without an outage.
       - condition: template
-        value_template: "{{ 'switch.' in states('input_text.towel_warmers_were_on') }}"
+        value_template: >-
+          {{ (trigger.id == 'grid_back' and trigger.from_state.state == 'off')
+             or 'switch.' in states('input_text.towel_warmers_were_on') }}
     actions:
       - if: "{{ trigger.id == 'ha_start' }}"
         then:
@@ -94,14 +100,10 @@ automation:
         entity_id: binary_sensor.deye_inverter_grid
         state: "on"
         for: "00:03:00"
-      - variables:
-          to_turn_on: >-
-            {{ states('input_text.towel_warmers_were_on').split(',')
-               | select('match', '^switch[.]') | list }}
       - action: switch.turn_on
         continue_on_error: true
         target:
-          entity_id: "{{ to_turn_on }}"
+          entity_id: "{{ warmers }}"
       - action: input_text.set_value
         target:
           entity_id: input_text.towel_warmers_were_on
@@ -110,10 +112,10 @@ automation:
       - action: logbook.log
         data:
           name: "Рушникосушки"
-          message: "Світло повернулося: увімкнено {{ to_turn_on | join(', ') }}."
+          message: "Світло повернулося: увімкнено {{ warmers | join(', ') }}."
       - delay: "00:00:15"
       - variables:
-          still_off: "{{ to_turn_on | reject('is_state', 'on') | list }}"
+          still_off: "{{ warmers | reject('is_state', 'on') | list }}"
       - if: "{{ still_off | count > 0 }}"
         then:
           - action: notify.mobile_app_oleksiy_iphone
