@@ -29,38 +29,45 @@ Home Assistant YAML packages around a Deye hybrid inverter (SUN-15K-SG05LP3-EU-S
 ```bash
 cd /config/packages
 git clone https://github.com/halupa-lab/deye-packages.git deye
-cd deye && git checkout v0.3.0
+cd deye && git checkout v0.4.0
 ```
 
 Then Settings → System → Check configuration, and restart Home Assistant (new `input_*` helpers need a restart).
 
 ## grid_notify.yaml
 
-- **Grid lost:** `binary_sensor.deye_inverter_grid` goes `on → off` (or `unavailable → off`, when the logger was offline as the outage began) and stays off for 30 s (debounce). The automation stores the moment in `input_datetime.grid_outage_start`, turns on `input_boolean.grid_outage_active` and pushes «⚡ Світло зникло» with the time and battery SOC.
-- **Grid back:** the sensor goes `off → on` (or `unavailable → on`) and stays on for 30 s. Pushes «💡 Світло повернулося» with the outage duration and battery SOC, only if `grid_outage_active` is on (so only after a "lost" push). The duration runs from `grid_outage_start` to the moment the sensor turned on, without the 30 s debounce.
-- Lost connection to the logger (`unavailable`) alone starts nothing. When the data comes back as `off`, the "lost" push says «Помічено о HH:MM (дані інвертора були недоступні з HH:MM)»; it is not sent again if this outage was already notified (`grid_outage_active` on). `on → unavailable → on` sends nothing, as the "back" push needs `grid_outage_active`.
+The inverter measures the phase voltages L1/L2/L3 (polled ~5 s) also while its grid relay is open: a real outage reads 0/0/0 V, a self-disconnect (voltage protection, alarm) still reads ~200 V. So the city grid is judged by the voltages, the inverter by its relay `binary_sensor.deye_inverter_grid` (polled 30 s).
+
+- **Grid lost:** all three phases < 100 V for 5 s. Stores the moment in `input_datetime.grid_outage_start`, turns on `input_boolean.grid_outage_active`, pushes «⚡ Світло зникло» with the time and battery SOC. After a logger gap (voltages were unavailable) the text is «Помічено о HH:MM (дані інвертора були недоступні з HH:MM)»; an outage that began while HA was down is pushed 1 min after the start.
+- **Grid back:** all three phases > 150 V for 5 s while `grid_outage_active` is on. Pushes «💡 Світло повернулося» with the outage duration and SOC. It comes before the inverter reconnects (it waits its `Reconnection Time`, ~1.5 min).
+- **Inverter disconnected itself:** the relay is off for 30 s while at least one phase is ≥ 100 V. Pushes «🔌 Інвертор відключився від мережі» with the phase voltages, the protection low limit (`number.deye_inverter_grid_voltage_protection_low`), the alarm (`sensor.deye_inverter_device_alarm`) and SOC. Further disconnects of the same episode are only counted. When the relay has been on for 10 min, one «✅ Інвертор знову на мережі» with the count.
 - `script.grid_push` holds the phone list in one place. Each phone runs with `continue_on_error`, so one failure does not block the others. `tag: grid_status` makes a new push replace the old one; `interruption-level: time-sensitive` lets it through iOS Focus modes.
+- `towel_warmers.yaml` (and the EV packages) stay on the relay: what drains the battery is the house running from it, not the city grid.
 
 ### Entities it creates
 
 | Entity | Purpose |
 |---|---|
-| `input_boolean.grid_notify_enabled` | Main switch («Сповіщення про світло: увімкнено») |
-| `input_boolean.grid_outage_active` | On after a "lost" push; the "back" push fires only while it is on |
-| `input_datetime.grid_outage_start` | Moment the grid went off |
+| `input_boolean.grid_notify_enabled` | Main switch for all pushes («Сповіщення про світло: увімкнено») |
+| `input_boolean.grid_outage_active` | On during a city outage: one "lost" and one "back" push per outage |
+| `input_datetime.grid_outage_start` | Moment the city grid went |
+| `input_boolean.grid_inverter_off_active` | On during a self-disconnect episode |
+| `input_datetime.grid_inverter_off_start` | Start of the episode |
+| `input_number.grid_inverter_off_count` | Disconnects in the episode |
+| Template binary sensor «Світло в мережі» (unique_id `grid_city_power`) | Is there grid in the city, for the dashboard (keeps its state between 100 and 150 V) |
 | `script.grid_push` | Sends one push to every phone in its list |
-| `automation.*` with ids `grid_notify_lost`, `grid_notify_restored` | The two pushes |
+| `automation.*` with ids `grid_notify_lost`, `grid_notify_restored`, `grid_notify_inverter_off`, `grid_notify_inverter_on` | The pushes |
 
 ### Turning it off
 
-Turn off `input_boolean.grid_notify_enabled` («Сповіщення про світло: увімкнено»). A new `input_boolean` is created **off**, so after the first install turn it on by hand.
+Turn off `input_boolean.grid_notify_enabled` («Сповіщення про світло: увімкнено»). The outage and episode flags are still kept, so nothing is skipped or doubled when it is turned on again. A new `input_boolean` is created **off**, so after the first install turn it on by hand.
 
 ### Known limits
 
 - Pushes go through the Home Assistant push relay and Apple Push (cloud). If the internet goes down together with the grid, the "lost" push does not arrive; the "back" push arrives when the internet is back.
-- Delays measured: "lost" arrives about 1 min after the grid goes (~30 s until HA sees the change + 30 s debounce); "back" arrives about 2 min 15 s after the grid returns (the inverter waits its `Reconnection Time`, ~1.5 min, before closing the relay, + 30 s debounce).
-- The duration follows the inverter relay, so it is a bit longer than the real outage. This is deliberate.
-- If `sensor.deye_inverter_battery` is unavailable, the text shows «unavailable %».
+- The voltages come from the same logger as the relay: while it is offline HA sees nothing. An outage that begins and ends inside such a gap is not seen at all.
+- The 5 s debounce may give false alarms on deep dips; then raise it to 10 s.
+- If a sensor is unavailable, the text shows «unavailable».
 
 ## towel_warmers.yaml
 

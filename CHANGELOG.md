@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0
+
+- `grid_notify` tells a city-grid outage from the inverter disconnecting itself. «Світло зникло» / «Світло повернулося» now come from the phase voltages (all < 100 V / all > 150 V for 5 s), ~10 s after the change instead of ~1 min / ~2 min 15 s; "back" no longer waits for the inverter to reconnect. Same automation ids.
+- New: «🔌 Інвертор відключився від мережі» when the inverter relay opens while the city grid is there (voltages, protection limit, alarm, SOC), once per episode, and «✅ Інвертор знову на мережі» with the count after 10 min on the grid (29.11: 36 pushes in ~4.5 h). New helpers `input_boolean.grid_inverter_off_active`, `input_datetime.grid_inverter_off_start`, `input_number.grid_inverter_off_count`.
+- New template binary sensor «Світло в мережі» (unique_id `grid_city_power`) for the dashboard.
+- The outage flag is kept also while pushes are off; an outage that began or ended while HA was down is pushed 1 min after the start. `towel_warmers.yaml` is unchanged (relay).
+
 ## v0.3.0
 
 - Outage starting while the inverter data is unavailable (logger offline) is no longer missed: `towel_warmers_grid_lost`, `grid_notify_lost` and both "back" automations also react to `unavailable/unknown → off/on`. On 02.12 the outage began in a data gap: no push, and a towel warmer heated from the battery the whole outage.

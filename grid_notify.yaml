@@ -1,13 +1,23 @@
 # Grid outage push notifications
-# Source: binary_sensor.deye_inverter_grid (ha-solarman)
+#
+# City grid: phase voltages L1/L2/L3 (ha-solarman, polled ~5 s). The inverter measures them also with its
+# grid relay open: a real outage reads 0/0/0 V, a self-disconnect still reads ~200 V (29.11).
+#   all phases < 100 V -> no grid in the city; all phases > 150 V -> grid is there.
+# Inverter: binary_sensor.deye_inverter_grid = the inverter's own grid relay (polled 30 s).
+#   Relay open while the city grid is there = the inverter disconnected itself (voltage protection, alarm).
+# towel_warmers.yaml and ../ev-charger-packages/ev_safety.yaml stay on the relay: the battery follows the relay.
 
 input_boolean:
   grid_notify_enabled:
     name: "Сповіщення про світло: увімкнено"
     icon: mdi:transmission-tower
-  # Set ON when the "lost" push was sent; "restored" push fires only if this is ON
+  # ON from the "lost" automation until the "restored" one (one pair of pushes per city outage)
   grid_outage_active:
     name: "Світло: триває відключення"
+    icon: mdi:transmission-tower-off
+  # ON from the first self-disconnect until the inverter is back on the grid for 10 min (one episode)
+  grid_inverter_off_active:
+    name: "Інвертор: відключився від мережі сам"
     icon: mdi:transmission-tower-off
 
 input_datetime:
@@ -15,6 +25,36 @@ input_datetime:
     name: "Світло: початок відключення"
     has_date: true
     has_time: true
+  grid_inverter_off_start:
+    name: "Інвертор: початок самовідключення"
+    has_date: true
+    has_time: true
+
+input_number:
+  grid_inverter_off_count:
+    name: "Інвертор: самовідключень за епізод"
+    min: 0
+    max: 1000
+    step: 1
+    mode: box
+
+template:
+  - binary_sensor:
+      # For the dashboard: is there grid in the city (not: is the inverter connected to it).
+      # Between 100 and 150 V on some phase it keeps its last state.
+      - name: "Світло в мережі"
+        unique_id: grid_city_power
+        device_class: power
+        icon: mdi:transmission-tower
+        availability: >-
+          {{ [states('sensor.deye_inverter_grid_l1_voltage'),
+              states('sensor.deye_inverter_grid_l2_voltage'),
+              states('sensor.deye_inverter_grid_l3_voltage')] | select('is_number') | list | count == 3 }}
+        state: >-
+          {% set v = [states('sensor.deye_inverter_grid_l1_voltage'),
+                      states('sensor.deye_inverter_grid_l2_voltage'),
+                      states('sensor.deye_inverter_grid_l3_voltage')] | map('float', 0) | list %}
+          {% if v | max < 100 %}false{% elif v | min > 150 %}true{% else %}{{ this.state != 'off' }}{% endif %}
 
 script:
   grid_push:
@@ -47,70 +87,199 @@ script:
 automation:
   - id: grid_notify_lost
     alias: "Світло: зникло — пуш"
-    description: "Grid off for 30 s -> push with time and battery SOC"
+    description: "All phase voltages < 100 V for 5 s -> push with time and battery SOC"
     mode: single
     triggers:
-      - trigger: state
-        entity_id: binary_sensor.deye_inverter_grid
-        # Also from unavailable/unknown: an outage can start while the logger is offline (02.12).
-        from: ["on", "unavailable", "unknown"]
-        to: "off"
-        for: "00:00:30"     # debounce short blips
+      - trigger: template
+        value_template: &city_lost >-
+          {% set v = [states('sensor.deye_inverter_grid_l1_voltage'),
+                      states('sensor.deye_inverter_grid_l2_voltage'),
+                      states('sensor.deye_inverter_grid_l3_voltage')] %}
+          {{ v | select('is_number') | list | count == 3 and v | map('float') | max < 100 }}
+        for: "00:00:05"     # debounce; owner's choice 11.12, go to 10 s if it gives false alarms
+        id: voltage
+      # A template trigger does not fire if it is already true at start: outage began while HA was down.
+      - trigger: homeassistant
+        event: start
+        id: ha_start
     conditions:
+      # One push per outage: this stays on until the "restored" automation runs.
       - condition: state
-        entity_id: input_boolean.grid_notify_enabled
-        state: "on"
-      # After a logger gap: no second push if the "lost" push for this outage was already sent.
-      - condition: template
-        value_template: >-
-          {{ trigger.from_state.state == 'on' or is_state('input_boolean.grid_outage_active', 'off') }}
+        entity_id: input_boolean.grid_outage_active
+        state: "off"
     actions:
+      - if: "{{ trigger.id == 'ha_start' }}"
+        then:
+          - delay: "00:01:00"   # let ha-solarman read the voltages first
+          - condition: template
+            value_template: *city_lost
+      - variables:
+          # Data came back after a logger gap: the outage began somewhere in the gap.
+          gap: >-
+            {{ trigger.id == 'voltage' and trigger.from_state is not none
+               and trigger.from_state.state in ['unavailable', 'unknown'] }}
+          lost_at: >-
+            {{ as_timestamp(trigger.to_state.last_changed) if trigger.id == 'voltage' else as_timestamp(now()) }}
       - action: input_datetime.set_datetime
         target:
           entity_id: input_datetime.grid_outage_start
         data:
-          timestamp: "{{ as_timestamp(trigger.to_state.last_changed) }}"
+          timestamp: "{{ lost_at }}"
       - action: input_boolean.turn_on
         target:
           entity_id: input_boolean.grid_outage_active
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
       - action: script.grid_push
         data:
           title: "⚡ Світло зникло"
           message: >-
-            {% if trigger.from_state.state == 'on' %}О{% else %}Помічено о{% endif %}
-            {{ as_local(trigger.to_state.last_changed).strftime('%H:%M') }}{% if trigger.from_state.state != 'on' %}
-            (дані інвертора були недоступні з {{ as_local(trigger.from_state.last_changed).strftime('%H:%M') }}){% endif %}.
+            {% if gap %}Помічено о {{ lost_at | timestamp_custom('%H:%M') }} (дані інвертора були недоступні
+            з {{ as_timestamp(trigger.from_state.last_changed) | timestamp_custom('%H:%M') }}).
+            {%- elif trigger.id == 'ha_start' %}Помічено після перезапуску HA о {{ lost_at | timestamp_custom('%H:%M') }}.
+            {%- else %}О {{ lost_at | timestamp_custom('%H:%M') }}.{% endif %}
             Батарея: {{ states('sensor.deye_inverter_battery') }} %.
 
   - id: grid_notify_restored
     alias: "Світло: повернулося — пуш"
-    description: "Grid back on for 30 s -> push with outage duration"
+    description: "All phase voltages > 150 V for 5 s -> push with outage duration"
     mode: single
     triggers:
-      - trigger: state
-        entity_id: binary_sensor.deye_inverter_grid
-        from: ["off", "unavailable", "unknown"]   # outage_active below keeps logger flaps silent
-        to: "on"
-        for: "00:00:30"
+      - trigger: template
+        value_template: &city_back >-
+          {% set v = [states('sensor.deye_inverter_grid_l1_voltage'),
+                      states('sensor.deye_inverter_grid_l2_voltage'),
+                      states('sensor.deye_inverter_grid_l3_voltage')] %}
+          {{ v | select('is_number') | list | count == 3 and v | map('float') | min > 150 }}
+        for: "00:00:05"
+        id: voltage
+      - trigger: homeassistant
+        event: start
+        id: ha_start
     conditions:
-      - condition: state
-        entity_id: input_boolean.grid_notify_enabled
-        state: "on"
       - condition: state
         entity_id: input_boolean.grid_outage_active
         state: "on"
     actions:
+      - if: "{{ trigger.id == 'ha_start' }}"
+        then:
+          - delay: "00:01:00"
+          - condition: template
+            value_template: *city_back
       - variables:
-          secs: >-
-            {{ (as_timestamp(trigger.to_state.last_changed)
-                - state_attr('input_datetime.grid_outage_start', 'timestamp')) | int(0) }}
+          back_at: >-
+            {{ as_timestamp(trigger.to_state.last_changed) if trigger.id == 'voltage' else as_timestamp(now()) }}
+      - variables:
+          secs: "{{ (back_at - state_attr('input_datetime.grid_outage_start', 'timestamp')) | int(0) }}"
+      # Turned off even with pushes off, so the next outage is not skipped.
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.grid_outage_active
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
       - action: script.grid_push
         data:
           title: "💡 Світло повернулося"
           message: >-
             {% set h = secs // 3600 %}{% set m = (secs % 3600) // 60 %}
             Не було {% if h > 0 %}{{ h }} год {% endif %}{{ m }} хв.
+            Батарея: {{ states('sensor.deye_inverter_battery') }} %.
+
+  - id: grid_notify_inverter_off
+    alias: "Інвертор: відключився від мережі сам — пуш"
+    description: "Inverter relay off for 30 s while the city grid is there -> one push per episode"
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.deye_inverter_grid
+        from: ["on", "unavailable", "unknown"]
+        to: "off"
+        for: "00:00:30"
+    conditions:
+      # Not a city outage: all voltages known and at least one phase >= 100 V.
+      - condition: template
+        value_template: >-
+          {% set v = [states('sensor.deye_inverter_grid_l1_voltage'),
+                      states('sensor.deye_inverter_grid_l2_voltage'),
+                      states('sensor.deye_inverter_grid_l3_voltage')] %}
+          {{ v | select('is_number') | list | count == 3 and v | map('float') | max >= 100 }}
+    actions:
+      - action: input_number.increment
+        target:
+          entity_id: input_number.grid_inverter_off_count
+      # Further disconnects in the same episode are only counted (29.11: 36 in ~4.5 h).
+      - condition: state
+        entity_id: input_boolean.grid_inverter_off_active
+        state: "off"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.grid_inverter_off_start
+        data:
+          timestamp: "{{ as_timestamp(trigger.to_state.last_changed) }}"
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.grid_inverter_off_active
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
+      - action: script.grid_push
+        data:
+          title: "🔌 Інвертор відключився від мережі"
+          message: >-
+            Світло в мережі є, інвертор відключився сам.
+            L1 {{ states('sensor.deye_inverter_grid_l1_voltage') | float(0) | round(0) | int }}
+            / L2 {{ states('sensor.deye_inverter_grid_l2_voltage') | float(0) | round(0) | int }}
+            / L3 {{ states('sensor.deye_inverter_grid_l3_voltage') | float(0) | round(0) | int }} В,
+            поріг {{ states('number.deye_inverter_grid_voltage_protection_low') }} В.
+            Аварія: {{ states('sensor.deye_inverter_device_alarm') }}.
+            Батарея: {{ states('sensor.deye_inverter_battery') }} %.
+            Повторні відключення — без пушів, підсумок після 10 хв на мережі.
+
+  - id: grid_notify_inverter_on
+    alias: "Інвертор: знову на мережі — пуш"
+    description: "Inverter relay on for 10 min after a self-disconnect episode -> one summary push"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.deye_inverter_grid
+        to: "on"
+        for: "00:10:00"
+        id: relay
+      - trigger: homeassistant
+        event: start
+        id: ha_start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.grid_inverter_off_active
+        state: "on"
+    actions:
+      - if: "{{ trigger.id == 'ha_start' }}"
+        then:
+          - delay: "00:10:00"   # after a restart the relay's last_changed is the start time
+          - condition: state
+            entity_id: binary_sensor.deye_inverter_grid
+            state: "on"
+            for: "00:10:00"
+      - variables:
+          n: "{{ states('input_number.grid_inverter_off_count') | int(0) }}"
+          since: "{{ state_attr('input_datetime.grid_inverter_off_start', 'timestamp') | float(0) }}"
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.grid_inverter_off_active
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.grid_inverter_off_count
+        data:
+          value: 0
+      - condition: state
+        entity_id: input_boolean.grid_notify_enabled
+        state: "on"
+      - action: script.grid_push
+        data:
+          title: "✅ Інвертор знову на мережі"
+          message: >-
+            {% if n > 1 %}З {{ since | timestamp_custom('%H:%M') }} відключень: {{ n }}, тепер 10 хв стабільно на мережі.
+            {%- else %}Був відключений з {{ since | timestamp_custom('%H:%M') }}.{% endif %}
             Батарея: {{ states('sensor.deye_inverter_battery') }} %.
