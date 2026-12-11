@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- Fix: after an HA restart during an outage, «💡 Світло повернулося» was pushed 1 min after the start although the grid was still off (11.12 10:55; the grid came back at 10:57). The check after the start-up delay sat inside `if/then`, where a failed condition stops only that block, not the automation. Same fix in the "lost" and «Інвертор знову на мережі» start-up paths.
+
 ## v0.4.0
 
 - `grid_notify` tells a city-grid outage from the inverter disconnecting itself. «Світло зникло» / «Світло повернулося» now come from the phase voltages (all < 100 V / all > 150 V for 5 s), ~10 s after the change instead of ~1 min / ~2 min 15 s; "back" no longer waits for the inverter to reconnect. Same automation ids.

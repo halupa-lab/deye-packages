@@ -111,6 +111,11 @@ automation:
       - if: "{{ trigger.id == 'ha_start' }}"
         then:
           - delay: "00:01:00"   # let ha-solarman read the voltages first
+      # A condition inside if/then stops only the then-block, not the automation (v0.4.0 bug, 11.12),
+      # so the check after the delay is a top-level condition.
+      - condition: or
+        conditions:
+          - "{{ trigger.id == 'voltage' }}"
           - condition: template
             value_template: *city_lost
       - variables:
@@ -165,6 +170,11 @@ automation:
       - if: "{{ trigger.id == 'ha_start' }}"
         then:
           - delay: "00:01:00"
+      # A condition inside if/then stops only the then-block, not the automation (v0.4.0 bug, 11.12),
+      # so the check after the delay is a top-level condition.
+      - condition: or
+        conditions:
+          - "{{ trigger.id == 'voltage' }}"
           - condition: template
             value_template: *city_back
       - variables:
@@ -258,10 +268,12 @@ automation:
       - if: "{{ trigger.id == 'ha_start' }}"
         then:
           - delay: "00:10:00"   # after a restart the relay's last_changed is the start time
-          - condition: state
-            entity_id: binary_sensor.deye_inverter_grid
-            state: "on"
-            for: "00:10:00"
+      # A condition inside if/then stops only the then-block, not the automation (v0.4.0 bug, 11.12),
+      # so the check after the delay is a top-level condition.
+      - condition: state
+        entity_id: binary_sensor.deye_inverter_grid
+        state: "on"
+        for: "00:10:00"
       - variables:
           n: "{{ states('input_number.grid_inverter_off_count') | int(0) }}"
           since: "{{ state_attr('input_datetime.grid_inverter_off_start', 'timestamp') | float(0) }}"
