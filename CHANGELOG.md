@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.0
+
+- Grid pushes no longer replace each other: every event (lost, restored, inverter off, inverter on) gets its own push `tag` instead of the shared `grid_status`, so e.g. a night «🔌 Інвертор відключився від мережі» stays in the notification centre after «💡 Світло повернулося». The pushes share `group: grid_status` to stack together.
+- Every grid push is also created as an HA notification (`persistent_notification.create`) with a unique `notification_id` per event and the same Ukrainian title and text. `script.grid_push` has a new `kind` field; no helper or id changes.
+
 ## v0.4.1
 
 - Fix: after an HA restart during an outage, «💡 Світло повернулося» was pushed 1 min after the start although the grid was still off (11.12 10:55; the grid came back at 10:57). The check after the start-up delay sat inside `if/then`, where a failed condition stops only that block, not the automation. Same fix in the "lost" and «Інвертор знову на мережі» start-up paths.

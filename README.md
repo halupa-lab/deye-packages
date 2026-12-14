@@ -41,7 +41,7 @@ The inverter measures the phase voltages L1/L2/L3 (polled ~5 s) also while its g
 - **Grid lost:** all three phases < 100 V for 5 s. Stores the moment in `input_datetime.grid_outage_start`, turns on `input_boolean.grid_outage_active`, pushes «⚡ Світло зникло» with the time and battery SOC. After a logger gap (voltages were unavailable) the text is «Помічено о HH:MM (дані інвертора були недоступні з HH:MM)»; an outage that began while HA was down is pushed 1 min after the start.
 - **Grid back:** all three phases > 150 V for 5 s while `grid_outage_active` is on. Pushes «💡 Світло повернулося» with the outage duration and SOC. It comes before the inverter reconnects (it waits its `Reconnection Time`, ~1.5 min).
 - **Inverter disconnected itself:** the relay is off for 30 s while at least one phase is ≥ 100 V. Pushes «🔌 Інвертор відключився від мережі» with the phase voltages, the protection low limit (`number.deye_inverter_grid_voltage_protection_low`), the alarm (`sensor.deye_inverter_device_alarm`) and SOC. Further disconnects of the same episode are only counted. When the relay has been on for 10 min, one «✅ Інвертор знову на мережі» with the count.
-- `script.grid_push` holds the phone list in one place. Each phone runs with `continue_on_error`, so one failure does not block the others. `tag: grid_status` makes a new push replace the old one; `interruption-level: time-sensitive` lets it through iOS Focus modes.
+- `script.grid_push` holds the phone list in one place. Each phone runs with `continue_on_error`, so one failure does not block the others. Every event gets its own `tag` (`grid_<kind>_<time>`), so a later push never replaces an earlier one; all grid pushes share `group: grid_status`, so they stack together in the notification centre. `interruption-level: time-sensitive` lets them through iOS Focus modes. The same title and text also go to an HA notification (`persistent_notification.create`, the bell in the sidebar) with the same unique id, so they stay until dismissed and do not overwrite each other.
 - `towel_warmers.yaml` (and the EV packages) stay on the relay: what drains the battery is the house running from it, not the city grid.
 
 ### Entities it creates
@@ -55,7 +55,7 @@ The inverter measures the phase voltages L1/L2/L3 (polled ~5 s) also while its g
 | `input_datetime.grid_inverter_off_start` | Start of the episode |
 | `input_number.grid_inverter_off_count` | Disconnects in the episode |
 | Template binary sensor «Світло в мережі» (unique_id `grid_city_power`) | Is there grid in the city, for the dashboard (keeps its state between 100 and 150 V) |
-| `script.grid_push` | Sends one push to every phone in its list |
+| `script.grid_push` | Sends one push to every phone in its list and the same text as an HA notification |
 | `automation.*` with ids `grid_notify_lost`, `grid_notify_restored`, `grid_notify_inverter_off`, `grid_notify_inverter_on` | The pushes |
 
 ### Turning it off

@@ -59,14 +59,25 @@ template:
 script:
   grid_push:
     alias: "Світло: пуш на всі телефони"
-    description: "Send one push to every phone in the list"
+    description: "Send one push to every phone in the list and the same text as an HA notification"
     mode: queued
     fields:
+      kind:
+        description: "Event kind, part of the push tag and the notification id (lost, restored, inverter_off, inverter_on)"
       title:
         description: "Push title"
       message:
         description: "Push text"
     sequence:
+      # One id per event: a later push must not replace an earlier one (on the phones or in HA).
+      - variables:
+          event_id: "grid_{{ kind | default('event') }}_{{ now().strftime('%Y%m%d_%H%M%S_%f') }}"
+      - action: persistent_notification.create
+        continue_on_error: true
+        data:
+          notification_id: "{{ event_id }}"
+          title: "{{ title }}"
+          message: "{{ message }}"
       - repeat:
           for_each:            # edit this list to add or remove phones
             - notify.mobile_app_oleksiy_iphone
@@ -80,7 +91,8 @@ script:
                 title: "{{ title }}"
                 message: "{{ message }}"
                 data:
-                  tag: grid_status      # new push replaces the old one
+                  tag: "{{ event_id }}"   # unique per event, so pushes do not replace each other
+                  group: grid_status      # stack the grid pushes together in the notification centre
                   push:
                     interruption-level: time-sensitive  # shows through Focus modes
 
@@ -138,6 +150,7 @@ automation:
         state: "on"
       - action: script.grid_push
         data:
+          kind: lost
           title: "⚡ Світло зникло"
           message: >-
             {% if gap %}Помічено о {{ lost_at | timestamp_custom('%H:%M') }} (дані інвертора були недоступні
@@ -191,6 +204,7 @@ automation:
         state: "on"
       - action: script.grid_push
         data:
+          kind: restored
           title: "💡 Світло повернулося"
           message: >-
             {% set h = secs // 3600 %}{% set m = (secs % 3600) // 60 %}
@@ -236,6 +250,7 @@ automation:
         state: "on"
       - action: script.grid_push
         data:
+          kind: inverter_off
           title: "🔌 Інвертор відключився від мережі"
           message: >-
             Світло в мережі є, інвертор відключився сам.
@@ -290,6 +305,7 @@ automation:
         state: "on"
       - action: script.grid_push
         data:
+          kind: inverter_on
           title: "✅ Інвертор знову на мережі"
           message: >-
             {% if n > 1 %}З {{ since | timestamp_custom('%H:%M') }} відключень: {{ n }}, тепер 10 хв стабільно на мережі.
