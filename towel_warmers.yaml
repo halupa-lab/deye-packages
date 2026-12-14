@@ -56,12 +56,22 @@ automation:
           still_on: "{{ warmers | select('is_state', 'on') | list }}"
       - if: "{{ still_on | count > 0 }}"
         then:
-          - action: notify.mobile_app_oleksiy_iphone
-            data:
+          - variables:
               title: "⚠️ Рушникосушки"
               message: >-
                 Світла немає, але не вимкнулись: {{ still_on | join(', ') }}.
                 Вимкни вручну, щоб не розряджати батарею.
+          - action: notify.mobile_app_oleksiy_iphone
+            continue_on_error: true   # the HA notification below must still be created
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+          # Same text in HA (bell); unique id per event, so warnings do not overwrite each other.
+          - action: persistent_notification.create
+            data:
+              notification_id: "towel_warmers_not_off_{{ now().strftime('%Y%m%d_%H%M%S_%f') }}"
+              title: "{{ title }}"
+              message: "{{ message }}"
 
   - id: towel_warmers_grid_back
     alias: "Рушникосушки: світло повернулося — увімкнути"
@@ -118,7 +128,16 @@ automation:
           still_off: "{{ warmers | reject('is_state', 'on') | list }}"
       - if: "{{ still_off | count > 0 }}"
         then:
-          - action: notify.mobile_app_oleksiy_iphone
-            data:
+          - variables:
               title: "⚠️ Рушникосушки"
               message: "Світло є, але не увімкнулись: {{ still_off | join(', ') }}."
+          - action: notify.mobile_app_oleksiy_iphone
+            continue_on_error: true   # the HA notification below must still be created
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+          - action: persistent_notification.create
+            data:
+              notification_id: "towel_warmers_not_on_{{ now().strftime('%Y%m%d_%H%M%S_%f') }}"
+              title: "{{ title }}"
+              message: "{{ message }}"

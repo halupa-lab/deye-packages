@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.1
+
+- `towel_warmers`: the «⚠️ Рушникосушки» warnings (a warmer did not turn off in an outage / did not turn on after it) are also created as HA notifications (`persistent_notification.create`) with a unique `notification_id` per event and the same text as the push. The push now has `continue_on_error`, so a failed push does not stop the HA notification.
+
 ## v0.5.0
 
 - Grid pushes no longer replace each other: every event (lost, restored, inverter off, inverter on) gets its own push `tag` instead of the shared `grid_status`, so e.g. a night «🔌 Інвертор відключився від мережі» stays in the notification centre after «💡 Світло повернулося». The pushes share `group: grid_status` to stack together.
