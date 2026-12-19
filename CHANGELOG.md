@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.0
+
+- «🔌 Інвертор відключився від мережі» now shows the lowest voltage of each phase over the last 2 min next to the current ones. Before, it showed only the voltages 30–60 s after the trip, which were normal again (19.12 16:27: 219/217/223 V, cause not visible). New statistics sensors `sensor.grid_l1_voltage_min_2_min`, `_l2_`, `_l3_` (`value_min`, `max_age` 2 min); if one is unknown, the push uses the current voltage.
+
 ## v0.5.1
 
 - `towel_warmers`: the «⚠️ Рушникосушки» warnings (a warmer did not turn off in an outage / did not turn on after it) are also created as HA notifications (`persistent_notification.create`) with a unique `notification_id` per event and the same text as the push. The push now has `continue_on_error`, so a failed push does not stop the HA notification.

@@ -56,6 +56,42 @@ template:
                       states('sensor.deye_inverter_grid_l3_voltage')] | map('float', 0) | list %}
           {% if v | max < 100 %}false{% elif v | min > 150 %}true{% else %}{{ this.state != 'off' }}{% endif %}
 
+sensor:
+  # Lowest phase voltage over the last 2 min, for the self-disconnect push (19.12: the push read the voltages
+  # ~30-60 s after the trip, when they were normal again). 2 min covers the relay poll (30 s) + the 30 s debounce
+  # + ~1 min before the trip. A dip shorter than the ~5 s poll is not seen here either.
+  # Names are ASCII so the entity_ids are known: sensor.grid_l1_voltage_min_2_min etc.
+  - platform: statistics
+    name: "Grid L1 voltage min 2 min"
+    unique_id: grid_l1_voltage_min_2min
+    entity_id: sensor.deye_inverter_grid_l1_voltage
+    state_characteristic: value_min
+    max_age:
+      minutes: 2
+    sampling_size: 100     # ~24 samples per 2 min at a 5 s poll
+    keep_last_sample: true  # a voltage that does not change must not make it unknown
+    precision: 0
+  - platform: statistics
+    name: "Grid L2 voltage min 2 min"
+    unique_id: grid_l2_voltage_min_2min
+    entity_id: sensor.deye_inverter_grid_l2_voltage
+    state_characteristic: value_min
+    max_age:
+      minutes: 2
+    sampling_size: 100
+    keep_last_sample: true
+    precision: 0
+  - platform: statistics
+    name: "Grid L3 voltage min 2 min"
+    unique_id: grid_l3_voltage_min_2min
+    entity_id: sensor.deye_inverter_grid_l3_voltage
+    state_characteristic: value_min
+    max_age:
+      minutes: 2
+    sampling_size: 100
+    keep_last_sample: true
+    precision: 0
+
 script:
   grid_push:
     alias: "Світло: пуш на всі телефони"
@@ -253,10 +289,15 @@ automation:
           kind: inverter_off
           title: "🔌 Інвертор відключився від мережі"
           message: >-
+            {%- set ns = namespace(now=[], low=[]) %}
+            {%- for p in ['l1', 'l2', 'l3'] %}
+              {%- set cur = states('sensor.deye_inverter_grid_' ~ p ~ '_voltage') | float(0) %}
+              {%- set ns.now = ns.now + [cur | round(0) | int] %}
+              {%- set ns.low = ns.low + [states('sensor.grid_' ~ p ~ '_voltage_min_2_min') | float(cur) | round(0) | int] %}
+            {%- endfor %}
             Світло в мережі є, інвертор відключився сам.
-            L1 {{ states('sensor.deye_inverter_grid_l1_voltage') | float(0) | round(0) | int }}
-            / L2 {{ states('sensor.deye_inverter_grid_l2_voltage') | float(0) | round(0) | int }}
-            / L3 {{ states('sensor.deye_inverter_grid_l3_voltage') | float(0) | round(0) | int }} В,
+            Мінімум за 2 хв: L1 {{ ns.low[0] }} / L2 {{ ns.low[1] }} / L3 {{ ns.low[2] }} В,
+            зараз: L1 {{ ns.now[0] }} / L2 {{ ns.now[1] }} / L3 {{ ns.now[2] }} В,
             поріг {{ states('number.deye_inverter_grid_voltage_protection_low') }} В.
             Аварія: {{ states('sensor.deye_inverter_device_alarm') }}.
             Батарея: {{ states('sensor.deye_inverter_battery') }} %.
