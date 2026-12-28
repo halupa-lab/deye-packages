@@ -72,9 +72,10 @@ Turn off `input_boolean.grid_notify_enabled` («Сповіщення про св
 
 ## towel_warmers.yaml
 
-- **Grid lost:** `binary_sensor.deye_inverter_grid` goes `on → off` (or `unavailable/unknown → off`: an outage can begin while the logger is offline) and stays off for 30 s. The automation turns all towel warmers off, marks it in `input_text.towel_warmers_were_on` and writes a logbook entry. 15 s later, if one is still on, a push to the owner's phone and the same text as an HA notification (bell, unique id per event).
+- **Grid lost:** `binary_sensor.deye_inverter_grid` goes `on → off` (or `unavailable/unknown → off`: an outage can begin while the logger is offline) and stays off for 30 s; or it is already off when HA starts (the outage began while HA was down). The automation turns all towel warmers off, marks it in `input_text.towel_warmers_were_on` and writes a logbook entry. 15 s later, if one is still on, a push to the owner's phone and the same text as an HA notification (bell, unique id per event).
 - **Grid back:** the sensor goes `off → on` (or `unavailable/unknown → on`) and stays on for 3 min (the car charge also starts when the grid returns). Both towel warmers are turned on, whatever their state before the outage (winter), and the mark is cleared. 15 s later, if one did not turn on, a push and an HA notification. After `unavailable → on` (the logger drops out often while the grid is there) or an HA restart it turns them on only if the mark is set, i.e. grid_lost really turned them off; otherwise a warmer turned off on purpose would come on again after every logger drop.
-- The towel warmer list is in both automations (`variables: warmers`). The relays (SONOFF ZBMINIR2, ZHA) must have "Power-on behavior" set to Off, so they do not turn on by themselves when power comes back.
+- **Power cut without a grid outage** (an RCD trip cuts HA and the warmers together; the relays come back Off): `towel_warmers_remember` keeps the warmers that should be on in `input_text.towel_warmers_wanted`. After an HA start, once the grid has been there for 3 min, `towel_warmers_restore` turns on the ones from that list (also one shown as on, that can be the state from before the power cut); if one does not turn on, a push and an HA notification. A warmer turned off by a person in HA is forgotten at once. Any other "off" (a lost supply, the blackout automation) keeps it in the list: the relays are inside the wall sockets, so nobody uses their button. Every change of the list is written to disk at once (`homeassistant.save_persistent_states`): by itself HA saves helper states only every 15 min and at a clean stop, so a power cut would bring back an old list.
+- The towel warmer list is in all four automations (`variables: warmers`, and the triggers of `towel_warmers_remember`). The relays (SONOFF ZBMINIR2, ZHA) must have "Power-on behavior" set to Off, so they do not turn on by themselves when power comes back.
 
 ### Entities it creates
 
@@ -82,17 +83,21 @@ Turn off `input_boolean.grid_notify_enabled` («Сповіщення про св
 |---|---|
 | `input_boolean.towel_warmers_grid_enabled` | Main switch («Рушникосушки: вимикати без світла») |
 | `input_text.towel_warmers_were_on` | Mark: towel warmers turned off by an outage and not turned on yet (comma-separated entity IDs; the name is from v0.2.0) |
+| `input_text.towel_warmers_wanted` | Towel warmers that should be on (comma-separated entity IDs), for the restore after a power cut |
 | `automation.*` with ids `towel_warmers_grid_lost`, `towel_warmers_grid_back` | Off in a blackout, on after it |
+| `automation.*` with ids `towel_warmers_remember`, `towel_warmers_restore` | Remember which are on; turn them on again after a power cut that also cut HA |
 
 ### Turning it off
 
-Turn off `input_boolean.towel_warmers_grid_enabled`: then neither automation runs. It is created **off**, so after the first install turn it on by hand.
+Turn off `input_boolean.towel_warmers_grid_enabled`: then no automation switches the warmers (`towel_warmers_remember` only keeps its list up to date). It is created **off**, so after the first install turn it on by hand.
 
 ### Known limits
 
 - After every outage both towel warmers are turned on, also one that was off on purpose. Fine in winter; in summer turn the main switch off.
 - «1st» is fed through a voltage protection relay that cuts it when the house goes to the battery; the ZBMINIR2 then restarts Off. That is why only "turn both on" works for it.
 - If the relay is unreachable (Zigbee), the command fails; the push says which one.
+- The restore runs only after an HA start. If the warmers lose power while HA keeps running, they stay off.
+- A warmer turned off with the button on its relay is turned on again at the next HA restart. Turn it off in HA instead.
 
 ## License
 

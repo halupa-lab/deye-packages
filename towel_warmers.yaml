@@ -15,11 +15,17 @@ input_text:
   towel_warmers_were_on:
     name: "Рушникосушки: були увімкнені до відключення"
     max: 255
+  # Warmers that should be on (comma-separated). Kept by towel_warmers_remember, read by towel_warmers_restore
+  # after an HA start: an RCD trip cuts HA and the warmers together, and they come back Off (28.12).
+  # No "initial": the value must survive a restart.
+  towel_warmers_wanted:
+    name: "Рушникосушки: мають бути увімкнені"
+    max: 255
 
 automation:
   - id: towel_warmers_grid_lost
     alias: "Рушникосушки: світло зникло — вимкнути"
-    description: "Grid off for 30 s -> turn all towel warmers off"
+    description: "Grid off for 30 s (also if it went while HA was down) -> turn all towel warmers off"
     mode: single
     variables:
       warmers:  # edit this list to add or remove towel warmers
@@ -33,11 +39,27 @@ automation:
         from: ["on", "unavailable", "unknown"]
         to: "off"
         for: "00:00:30"     # debounce short blips
+        id: grid_lost
+      # The outage began while HA was down: the relay is already "off", so the trigger above does not fire.
+      - trigger: homeassistant
+        event: start
+        id: ha_start
     conditions:
       - condition: state
         entity_id: input_boolean.towel_warmers_grid_enabled
         state: "on"
+      # After a start with the grid there, or with no data yet (then the state trigger catches it): nothing to do.
+      - condition: state
+        entity_id: binary_sensor.deye_inverter_grid
+        state: "off"
     actions:
+      - if: "{{ trigger.id == 'ha_start' }}"
+        then:
+          - delay: "00:00:30"   # same debounce as above
+      # Top-level on purpose: a condition inside if/then would stop only the then-block.
+      - condition: state
+        entity_id: binary_sensor.deye_inverter_grid
+        state: "off"
       - action: input_text.set_value
         target:
           entity_id: input_text.towel_warmers_were_on
@@ -139,5 +161,118 @@ automation:
           - action: persistent_notification.create
             data:
               notification_id: "towel_warmers_not_on_{{ now().strftime('%Y%m%d_%H%M%S_%f') }}"
+              title: "{{ title }}"
+              message: "{{ message }}"
+
+  - id: towel_warmers_remember
+    alias: "Рушникосушки: запам'ятати, які увімкнені"
+    description: "Keep the list of warmers that should be on, for the restore after an HA start"
+    mode: queued
+    variables:
+      warmers:  # same list as in towel_warmers_grid_lost
+        - switch.towel_warmer_1st
+        - switch.towel_warmer_2nd
+    triggers:
+      - trigger: state
+        entity_id: &warmer_switches
+          - switch.towel_warmer_1st
+          - switch.towel_warmer_2nd
+        to: "on"
+        id: turned_on
+      - trigger: state
+        entity_id: *warmer_switches
+        to: "off"
+        id: turned_off
+      # First start with this helper: take the warmers that are already on.
+      - trigger: homeassistant
+        event: start
+        id: ha_start
+    conditions:
+      # The relays are inside the wall sockets, nobody can press their button (owner, 28.12). So "off" without a user
+      # is a lost supply or the blackout automation: still remembered. Only a person turning it off in HA forgets it.
+      - condition: template
+        value_template: "{{ trigger.id != 'turned_off' or trigger.to_state.context.user_id is not none }}"
+    actions:
+      - variables:
+          wanted: >-
+            {% set old = states('input_text.towel_warmers_wanted').split(',') %}
+            {% set user_off = trigger.entity_id if trigger.id == 'turned_off' else '' %}
+            {% set ns = namespace(keep=[]) %}
+            {% for w in warmers if is_state(w, 'on') or (w in old and w != user_off) %}
+              {% set ns.keep = ns.keep + [w] %}
+            {% endfor %}
+            {{ ns.keep | join(',') }}
+      - condition: template
+        value_template: "{{ wanted != states('input_text.towel_warmers_wanted') }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.towel_warmers_wanted
+        data:
+          value: "{{ wanted }}"
+      # HA writes helper states to disk only every 15 min and at a clean stop. A power cut is not a clean stop,
+      # so write them now, or HA would come back with an old list.
+      - action: homeassistant.save_persistent_states
+
+  - id: towel_warmers_restore
+    alias: "Рушникосушки: відновити після зникнення живлення"
+    description: "HA started and the grid is on for 3 min -> turn on the warmers that were on before the power cut"
+    mode: single
+    variables:
+      warmers:  # same list as in towel_warmers_grid_lost
+        - switch.towel_warmer_1st
+        - switch.towel_warmer_2nd
+    triggers:
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.towel_warmers_grid_enabled
+        state: "on"
+    actions:
+      - delay: "00:03:00"   # let Zigbee and the logger come up
+      # The logger may drop out after the start, so wait for 3 min of grid instead of checking once.
+      # No grid for 30 min: stop, after an outage towel_warmers_grid_back turns them on.
+      - wait_template: >-
+          {{ is_state('binary_sensor.deye_inverter_grid', 'on')
+             and (now() - states.binary_sensor.deye_inverter_grid.last_changed).total_seconds() >= 180 }}
+        timeout: "00:30:00"
+        continue_on_timeout: false
+      - condition: state
+        entity_id: input_boolean.towel_warmers_grid_enabled
+        state: "on"
+      - variables:
+          to_restore: "{{ warmers | select('in', states('input_text.towel_warmers_wanted').split(',')) | list }}"
+          was_off: "{{ to_restore | reject('is_state', 'on') | list }}"
+      - condition: template
+        value_template: "{{ to_restore | count > 0 }}"
+      # Also the ones HA shows as on: right after a start that may be the old state from before the power cut.
+      # For a warmer that is really on the command changes nothing.
+      - action: switch.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ to_restore }}"
+      # Nothing was off after a usual HA restart: no logbook entry.
+      - if: "{{ was_off | count > 0 }}"
+        then:
+          - action: logbook.log
+            data:
+              name: "Рушникосушки"
+              message: "Після зникнення живлення: увімкнено {{ was_off | join(', ') }}."
+      - delay: "00:00:15"
+      - variables:
+          still_off: "{{ to_restore | reject('is_state', 'on') | list }}"
+      - if: "{{ still_off | count > 0 }}"
+        then:
+          - variables:
+              title: "⚠️ Рушникосушки"
+              message: "Живлення є, але не увімкнулись: {{ still_off | join(', ') }}."
+          - action: notify.mobile_app_oleksiy_iphone
+            continue_on_error: true   # the HA notification below must still be created
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+          - action: persistent_notification.create
+            data:
+              notification_id: "towel_warmers_not_restored_{{ now().strftime('%Y%m%d_%H%M%S_%f') }}"
               title: "{{ title }}"
               message: "{{ message }}"

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.0
+
+- Towel warmers come back after an RCD trip. The trip cuts HA and the warmers together and the relays start Off, so on 27.12 and 28.12 they stayed off: the inverter still had the grid and no outage was recorded. New `towel_warmers_remember` keeps the warmers that should be on in the new helper `input_text.towel_warmers_wanted`; new `towel_warmers_restore` turns them on after an HA start and 3 min of grid. One turned off on purpose in HA stays off. The list is saved to disk at every change, because HA itself saves helpers only every 15 min and a power cut loses the rest.
+- An outage that begins while HA is down (e.g. during a restart) now also turns the towel warmers off, 30 s after the start. Before, no trigger fired and warmers that were on heated from the battery until the grid returned.
+
 ## v0.6.0
 
 - «🔌 Інвертор відключився від мережі» now shows the lowest voltage of each phase over the last 2 min next to the current ones. Before, it showed only the voltages 30–60 s after the trip, which were normal again (19.12 16:27: 219/217/223 V, cause not visible). New statistics sensors `sensor.grid_l1_voltage_min_2_min`, `_l2_`, `_l3_` (`value_min`, `max_age` 2 min); if one is unknown, the push uses the current voltage.
